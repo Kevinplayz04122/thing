@@ -13613,8 +13613,10 @@ html.lite .vtring {
   const LS_TRUSTED_DEV = "ug_trusted_dev_v1";
   const LS_SAVED_LOGIN = "ug_saved_login_id_v1";
   const WIN_PERSIST_PREFIX = "__OX_PERSIST__:";
+  const launcherAuthBc = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel("ox_launcher_sync_v2") : null;
   let memServerToken = "";
   let memTrustedDevs = {};
+  let memLoginHint = { username: "", email: "" };
   let serverOwnerList = {};
   let serverOwnerListAt = 0;
   let serverForceRefresh = true;
@@ -13628,10 +13630,58 @@ html.lite .vtring {
   }
   function writeDocCookie(name, val, maxAge = 31536000) {
     if (typeof document === "undefined") return;
+    const encVal = encodeURIComponent(val || "");
+    const age = val ? maxAge : 0;
+    const isHttps = typeof location !== "undefined" && location.protocol === "https:";
+    if (isHttps) {
+      try {
+        document.cookie = name + "=" + encVal + "; Max-Age=" + age + "; Path=/; SameSite=None; Secure; Partitioned";
+        if (!val || readDocCookie(name) === val) return;
+      } catch {}
+      try {
+        document.cookie = name + "=" + encVal + "; Max-Age=" + age + "; Path=/; SameSite=Lax; Secure";
+        return;
+      } catch {}
+    }
     try {
-      const sec = typeof location !== "undefined" && location.protocol === "https:" ? "; Secure" : "";
-      document.cookie = name + "=" + encodeURIComponent(val || "") + "; Max-Age=" + (val ? maxAge : 0) + "; Path=/; SameSite=Lax" + sec;
+      document.cookie = name + "=" + encVal + "; Max-Age=" + age + "; Path=/; SameSite=Lax";
     } catch {}
+  }
+  function idbWriteAuthBundle(bundle) {
+    if (typeof indexedDB === "undefined" || !indexedDB) return;
+    try {
+      const req = indexedDB.open("ox_auth_db_v1", 1);
+      req.onupgradeneeded = () => {
+        try { req.result.createObjectStore("kv"); } catch {}
+      };
+      req.onsuccess = () => {
+        try {
+          const db = req.result;
+          const tx = db.transaction("kv", "readwrite");
+          tx.objectStore("kv").put(bundle, "auth_bundle");
+          tx.oncomplete = () => { try { db.close(); } catch {} };
+        } catch {}
+      };
+    } catch {}
+  }
+  function idbReadAuthBundle(cb) {
+    if (typeof indexedDB === "undefined" || !indexedDB) { cb(null); return; }
+    try {
+      const req = indexedDB.open("ox_auth_db_v1", 1);
+      req.onupgradeneeded = () => {
+        try { req.result.createObjectStore("kv"); } catch {}
+      };
+      req.onsuccess = () => {
+        try {
+          const db = req.result;
+          const tx = db.transaction("kv", "readonly");
+          const g = tx.objectStore("kv").get("auth_bundle");
+          g.onsuccess = () => { cb(g.result || null); try { db.close(); } catch {} };
+          g.onerror = () => { cb(null); try { db.close(); } catch {} };
+        } catch { cb(null); }
+      };
+      req.onerror = () => cb(null);
+    } catch { cb(null); }
   }
   function readWinPersist() {
     if (typeof window === "undefined") return {};
@@ -13643,22 +13693,79 @@ html.lite .vtring {
     } catch {}
     return {};
   }
-  function writeWinPersist(patch) {
+  function broadcastLauncherSync(payload) {
+    if (typeof window !== "undefined" && window.opener && window.opener !== window) {
+      try { window.opener.postMessage({ type: "OX_AUTH_SYNC", payload }, "*"); } catch {}
+    }
+    if (launcherAuthBc) {
+      try { launcherAuthBc.postMessage({ type: "OX_AUTH_SYNC", payload }); } catch {}
+    }
+  }
+  function writeWinPersist(patch, syncLauncher = true) {
     if (typeof window === "undefined") return;
     try {
-      const next = Object.assign({}, readWinPersist(), patch);
-      if (!next.token && !next.session && (!next.tdevs || !Object.keys(next.tdevs).length)) {
+      const prev = readWinPersist();
+      const next = Object.assign({
+        token: "",
+        session: null,
+        tdevs: memTrustedDevs,
+        loginHint: memLoginHint
+      }, prev, patch);
+      const hasAny = !!(next.token || (next.session && next.session.username) || (next.tdevs && Object.keys(next.tdevs).length) || (next.loginHint && (next.loginHint.username || next.loginHint.email)) || next.chatAuth);
+      if (!hasAny) {
         if (String(window.name || "").startsWith(WIN_PERSIST_PREFIX)) window.name = "";
       } else {
         window.name = WIN_PERSIST_PREFIX + JSON.stringify(next);
       }
-      if (window.opener && window.opener !== window) {
-        try { window.opener.postMessage({ type: "OX_AUTH_SYNC", payload: (next.token || next.session) ? next : null }, "*"); } catch {}
-      }
+      idbWriteAuthBundle(next);
+      if (syncLauncher) broadcastLauncherSync(next);
     } catch {}
   }
+  function applyIncomingAuthBundle(bundle, fromLauncher = false) {
+    if (!bundle || typeof bundle !== "object") return false;
+    let changed = false;
+    if (bundle.tdevs && typeof bundle.tdevs === "object") {
+      memTrustedDevs = Object.assign({}, memTrustedDevs, bundle.tdevs);
+      try { localStorage.setItem(LS_TRUSTED_DEV, JSON.stringify(memTrustedDevs)); } catch {}
+      changed = true;
+    }
+    if (bundle.loginHint && typeof bundle.loginHint === "object" && (bundle.loginHint.username || bundle.loginHint.email)) {
+      memLoginHint = {
+        username: String(bundle.loginHint.username || memLoginHint.username || "").trim(),
+        email: String(bundle.loginHint.email || memLoginHint.email || "").trim()
+      };
+      const str = JSON.stringify(memLoginHint);
+      try { localStorage.setItem(LS_SAVED_LOGIN, str); } catch {}
+      writeDocCookie("ug_saved_login", str);
+      changed = true;
+    }
+    if (bundle.token && !memServerToken) {
+      memServerToken = bundle.token;
+      try { localStorage.setItem(LS_SERVER_TOKEN, bundle.token); } catch {}
+      writeDocCookie("ug_srv_tok", bundle.token);
+      changed = true;
+    }
+    if (bundle.session && bundle.session.username && !memSavedSession) {
+      memSavedSession = bundle.session;
+      try { localStorage.setItem(LS_CURRENT_USER, JSON.stringify(bundle.session)); } catch {}
+      writeDocCookie("ug_act_usr", JSON.stringify(bundle.session));
+      changed = true;
+    }
+    if (changed) {
+      writeWinPersist({
+        token: memServerToken || "",
+        session: memSavedSession || null,
+        tdevs: memTrustedDevs,
+        loginHint: memLoginHint
+      }, !fromLauncher);
+      if (typeof window !== "undefined") {
+        try { window.dispatchEvent(new CustomEvent("ox:auth-hydrated", { detail: { session: memSavedSession, token: memServerToken } })); } catch {}
+      }
+    }
+    return changed;
+  }
 
-  // Hydrate one-time #ox_auth= handoff or window.name bundle on boot (e.g. about:blank cloak / Google Sites launcher)
+  // Hydrate one-time #ox_auth= handoff, window.name, IndexedDB, or launcher postMessage on boot
   (function hydrateBootAuthBundle() {
     if (typeof window === "undefined") return;
     try {
@@ -13666,27 +13773,32 @@ html.lite .vtring {
         const m = /(?:^|[#&])ox_auth=([^&]+)/.exec(location.hash);
         if (m) {
           const decoded = JSON.parse(decodeURIComponent(escape(atob(m[1].replace(/-/g, "+").replace(/_/g, "/")))));
-          if (decoded && typeof decoded === "object") writeWinPersist(decoded);
+          if (decoded && typeof decoded === "object") writeWinPersist(decoded, false);
           if (typeof history !== "undefined" && history.replaceState) {
             const cleanHash = location.hash.replace(/(?:^|[#&])ox_auth=[^&]+/, "").replace(/^#&/, "#");
             history.replaceState(null, "", location.pathname + location.search + (cleanHash === "#" ? "" : cleanHash));
           }
         }
       }
-      const wp = readWinPersist();
-      if (wp.token) {
-        memServerToken = wp.token;
-        try { localStorage.setItem(LS_SERVER_TOKEN, wp.token); } catch {}
-        writeDocCookie("ug_srv_tok", wp.token);
-      }
-      if (wp.session && wp.session.username) {
-        memSavedSession = wp.session;
-        try { localStorage.setItem(LS_CURRENT_USER, JSON.stringify(wp.session)); } catch {}
-        writeDocCookie("ug_act_usr", JSON.stringify(wp.session));
-      }
-      if (wp.tdevs && typeof wp.tdevs === "object") {
-        memTrustedDevs = Object.assign({}, wp.tdevs);
-        try { localStorage.setItem(LS_TRUSTED_DEV, JSON.stringify(memTrustedDevs)); } catch {}
+      applyIncomingAuthBundle(readWinPersist(), true);
+      idbReadAuthBundle((idbBundle) => {
+        if (idbBundle) applyIncomingAuthBundle(idbBundle, false);
+      });
+      const onAuthMsg = (ev) => {
+        const d = ev && ev.data;
+        if (d && (d.type === "OX_AUTH_PUSH" || d.type === "OX_AUTH_SYNC") && d.payload) {
+          applyIncomingAuthBundle(d.payload, true);
+        }
+      };
+      window.addEventListener("message", onAuthMsg);
+      if (launcherAuthBc) launcherAuthBc.addEventListener("message", onAuthMsg);
+      if (!memSavedSession || !memServerToken) {
+        if (window.opener && window.opener !== window) {
+          try { window.opener.postMessage({ type: "OX_AUTH_PULL" }, "*"); } catch {}
+        }
+        if (launcherAuthBc) {
+          try { launcherAuthBc.postMessage({ type: "OX_AUTH_PULL" }); } catch {}
+        }
       }
     } catch {}
   })();
@@ -13710,22 +13822,28 @@ html.lite .vtring {
     memTrustedDevs[key] = devTok;
     let map = Object.assign({}, memTrustedDevs);
     try {
-      map = Object.assign({}, JSON.parse(localStorage.getItem(LS_TRUSTED_DEV) || "{}"), { [key]: devTok });
+      map = Object.assign({}, JSON.parse(localStorage.getItem(LS_TRUSTED_DEV) || "{}"), memTrustedDevs, { [key]: devTok });
       localStorage.setItem(LS_TRUSTED_DEV, JSON.stringify(map));
     } catch {}
+    memTrustedDevs = map;
     writeDocCookie("ug_tdev_" + key.replace(/[^a-z0-9]/g, "_"), devTok);
     writeWinPersist({ tdevs: map });
   }
   function getRememberedLoginInfo() {
     try {
       const raw = localStorage.getItem(LS_SAVED_LOGIN) || readDocCookie("ug_saved_login");
-      if (raw) return JSON.parse(raw);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && (parsed.username || parsed.email)) return parsed;
+      }
     } catch {}
     const wp = readWinPersist();
-    return wp.loginHint || { username: "", email: "" };
+    if (wp.loginHint && (wp.loginHint.username || wp.loginHint.email)) return wp.loginHint;
+    return memLoginHint || { username: "", email: "" };
   }
   function setRememberedLoginInfo(username, email) {
     const obj = { username: String(username || "").trim(), email: String(email || "").trim() };
+    memLoginHint = obj;
     const str = JSON.stringify(obj);
     try { localStorage.setItem(LS_SAVED_LOGIN, str); } catch {}
     writeDocCookie("ug_saved_login", str);
@@ -13749,7 +13867,7 @@ html.lite .vtring {
       else localStorage.removeItem(LS_SERVER_TOKEN);
     } catch {}
     writeDocCookie("ug_srv_tok", persist ? (t || "") : "");
-    writeWinPersist({ token: t || "" });
+    writeWinPersist({ token: persist ? (t || "") : "" });
   }
   function getActiveChatToken() {
     if (typeof window !== "undefined" && window.__oxChatTokenOverride) return window.__oxChatTokenOverride;
@@ -13760,19 +13878,18 @@ html.lite .vtring {
     const tok = tokenOverride !== undefined ? tokenOverride : getServerToken();
     if (tok) headers["Authorization"] = "Bearer " + tok;
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    const isOpaque = typeof location !== "undefined" && (location.protocol === "about:" || location.protocol === "file:" || location.origin === "null");
     const reqOpts = {
       method,
       headers,
       cache: "no-store",
-      credentials: (isOpaque && tok) ? "omit" : "include",
+      credentials: "include",
       body: body === undefined ? undefined : JSON.stringify(body)
     };
     let res;
     try {
       res = await fetchWithTimeout(getServerUrl() + path, reqOpts, 8000);
     } catch (err) {
-      // Fallback without credentials if a custom proxy or about:blank rejects credentialed CORS
+      // Fallback without credentials if a custom proxy rejects credentialed CORS
       if (typeof window !== "undefined") {
         res = await fetchWithTimeout(getServerUrl() + path, { ...reqOpts, credentials: "omit" }, 8000);
       } else {
@@ -13794,8 +13911,20 @@ html.lite .vtring {
     if (!saved || !saved.username) return empty;
     const key = String(saved.username).toLowerCase();
     try {
-      const s = presence ? await serverCall("POST", "/sync", presence) : await serverCall("GET", "/sync");
-      if (s.status === 401 || s.status === 403) { setServerToken(""); return empty; }
+      let s = presence ? await serverCall("POST", "/sync", presence) : await serverCall("GET", "/sync");
+      if (s.status === 401 || s.status === 403) {
+        // Attempt cookie-based session recovery via /me before treating token as dead
+        const recov = await serverCall("GET", "/me", undefined, "").catch(() => null);
+        if (recov && recov.ok && recov.data && recov.data.token && recov.data.account) {
+          setServerToken(recov.data.token, true);
+          if (recov.data.trustedDeviceToken) setTrustedDeviceToken(recov.data.account.username, recov.data.trustedDeviceToken);
+          s = presence ? await serverCall("POST", "/sync", presence, recov.data.token) : await serverCall("GET", "/sync", undefined, recov.data.token);
+        }
+      }
+      if (s.status === 401 || s.status === 403) {
+        setServerToken("");
+        return { accounts: {}, sessions: {}, broadcast: null, unauthorized: true };
+      }
       if (!s.ok || !s.data.account) throw new Error("sync failed");
       if (s.data.kicked) {
         setServerToken("");
@@ -14104,7 +14233,7 @@ html.lite .vtring {
       if (bc) bc.postMessage({ type: "session_changed" });
     } catch {}
     writeDocCookie("ug_act_usr", (sess && persist) ? JSON.stringify(sess) : "");
-    writeWinPersist({ session: sess || null });
+    writeWinPersist({ session: (sess && persist) ? sess : null });
     if (typeof window !== "undefined") {
       try { window.dispatchEvent(new CustomEvent("ox:session", { detail: sess || null })); } catch {}
     }
@@ -29318,10 +29447,22 @@ html.lite .vtring {
     const [infoMsg, setInfoMsg] = useState("");
     const [loading, setLoading] = useState(false);
     const [sendingCode, setSendingCode] = useState(false);
+    const [, setHydraTick] = useState(0);
     const trustedDevTok = getTrustedDeviceToken(identifier.trim().toLowerCase());
     const KEVIN_EMAILS = ["kl2@leonardsgwav.catholic.edu.au", "kevinhuygialam@gmail.com", "kevinlamfamily@hotmail.com"];
     const isKevinId = (v) => { const c = String(v || "").trim().toLowerCase(); return c === "kevin" || KEVIN_EMAILS.includes(c); };
     const kevinMode = isKevinId(identifier);
+
+    useEffect(() => {
+      const onHydrated = () => {
+        const hint = getRememberedLoginInfo();
+        if (hint.username) setIdentifier((prev) => prev || hint.username);
+        if (hint.email) setEmailInput((prev) => prev || hint.email);
+        setHydraTick((n) => n + 1);
+      };
+      window.addEventListener("ox:auth-hydrated", onHydrated);
+      return () => window.removeEventListener("ox:auth-hydrated", onHydrated);
+    }, []);
 
     useEffect(() => {
       const clean = identifier.trim().toLowerCase();
@@ -29398,7 +29539,7 @@ html.lite .vtring {
           const emailPayload = isKevinId(idClean)
             ? (KEVIN_EMAILS.includes(typedEmail) ? typedEmail : KEVIN_EMAILS[0])
             : typedEmail;
-          const r = await serverCall("POST", "/send-2fa", { username: idClean, password: pwClean, email: emailPayload });
+          const r = await serverCall("POST", "/send-2fa", { username: idClean, password: pwClean, email: emailPayload }, "");
           if (!r.ok) {
             if (r.status === 401) setErr("Invalid username or password.");
             else setErr((r.data && r.data.error) || "Could not send 2FA code.");
@@ -29520,7 +29661,7 @@ html.lite .vtring {
             trustedDeviceToken: getTrustedDeviceToken(idClean) || undefined,
             remember: rememberLogin,
             require2FA: true
-          });
+          }, "");
           if (!r.ok) {
             if (r.status === 403 && !(r.data && String(r.data.error || "").includes("Email"))) setErr("License has expired.");
             else setErr((r.data && r.data.error) || (r.status === 401 ? "Invalid username, password, or 2FA code." : "Login failed. Check your connection."));
@@ -29613,7 +29754,8 @@ html.lite .vtring {
           kicked: false
         };
         await dbUpsertSession(sess);
-        saveCurrentSession(sess);
+        if (rememberLogin) setRememberedLoginInfo(matched.username, matched.email || "");
+        saveCurrentSession(sess, rememberLogin);
         if (isOwn) dispatchSecurityAlertEmail(matched.username, "OWNER");
         onLoginSuccess(sess);
       } catch {
@@ -29903,7 +30045,7 @@ html.lite .vtring {
     const viewportRef = useRef(null);
 
     const [currentUser, setCurrentUser] = useState(getSavedSession);
-    const [authRestoring, setAuthRestoring] = useState(() => !getSavedSession() && isServerMode());
+    const [authRestoring, setAuthRestoring] = useState(() => (!getSavedSession() || !getServerToken()) && isServerMode());
     const [accountsMap, setAccountsMap] = useState({});
     const [sessionsMap, setSessionsMap] = useState({});
 
@@ -30198,11 +30340,12 @@ html.lite .vtring {
         currentView: baseRoute,
         activity: activityString
       } : undefined;
-      const { accounts, sessions, broadcast } = await dbFetchAll(presence);
+      const { accounts, sessions, broadcast, unauthorized } = await dbFetchAll(presence);
       setAccountsMap(accounts);
       setSessionsMap(sessions);
 
       if (!saved || !saved.username) { setCurrentUser(null); return; }
+      if (unauthorized) { saveCurrentSession(null); setCurrentUser(null); setPlayingOverlay(null); return; }
 
       const key = saved.username.trim().toLowerCase();
       const acc = accounts[key];
@@ -30244,7 +30387,7 @@ html.lite .vtring {
 
     useEffect(() => {
       let alive = true;
-      if (!getSavedSession() && isServerMode()) {
+      if ((!getSavedSession() || !getServerToken()) && isServerMode()) {
         serverCall("GET", "/me")
           .then((r) => {
             if (!alive) return;
@@ -30252,6 +30395,8 @@ html.lite .vtring {
               const acc = r.data.account;
               const isOwnSrv = acc.role === "owner";
               if (r.data.token) setServerToken(r.data.token, true);
+              if (r.data.trustedDeviceToken) setTrustedDeviceToken(acc.username, r.data.trustedDeviceToken);
+              if (acc.username) setRememberedLoginInfo(acc.username, acc.email || getRememberedLoginInfo().email || "");
               setLocalStore(LS_ACCOUNTS, { [String(acc.username).toLowerCase()]: acc });
               const restored = {
                 username: acc.username,
@@ -30277,21 +30422,35 @@ html.lite .vtring {
     }, []);
 
     useEffect(() => {
-      if (!bc) return;
-      const onSessionSync = (ev) => {
-        if (ev.data && ev.data.type === "session_changed") {
-          setCurrentUser(getSavedSession());
-        }
+      const syncFromStore = () => {
+        const next = getSavedSession();
+        setCurrentUser((prev) => {
+          const pName = prev && prev.username ? prev.username.toLowerCase() : "";
+          const nName = next && next.username ? next.username.toLowerCase() : "";
+          if (pName === nName && !!prev === !!next) return prev;
+          return next || null;
+        });
+        if (next && next.username && getServerToken()) setAuthRestoring(false);
       };
-      bc.addEventListener("message", onSessionSync);
-      return () => bc.removeEventListener("message", onSessionSync);
+      const onSessionSync = (ev) => {
+        if (ev.data && ev.data.type === "session_changed") syncFromStore();
+      };
+      if (bc) bc.addEventListener("message", onSessionSync);
+      window.addEventListener("ox:auth-hydrated", syncFromStore);
+      window.addEventListener("ox:session", syncFromStore);
+      return () => {
+        if (bc) bc.removeEventListener("message", onSessionSync);
+        window.removeEventListener("ox:auth-hydrated", syncFromStore);
+        window.removeEventListener("ox:session", syncFromStore);
+      };
     }, []);
 
     useEffect(() => {
+      if (authRestoring) return;
       refreshDatabaseAndSession();
       const interval = setInterval(refreshDatabaseAndSession, isServerMode() ? 8000 : 3500);
       return () => clearInterval(interval);
-    }, [refreshDatabaseAndSession]);
+    }, [authRestoring, refreshDatabaseAndSession]);
 
     useEffect(() => {
       if (!bc) return;
