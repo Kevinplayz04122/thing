@@ -18530,16 +18530,19 @@ html.lite .vtring {
   }
 
   const CURATED_SAFE_CHALLENGES = [
-    { key: "gaming", id: "16057", label: "Gaming" },
+    { key: "trending_au", feedRegion: "AU", label: "Trending" },
+    { key: "trending_us", feedRegion: "US", label: "For You" },
+    { key: "comedy", id: "5424", label: "Funny" },
     { key: "memes", id: "128971", label: "Memes" },
-    { key: "funnyvideos", id: "107738", label: "Funny" },
-    { key: "roblox", id: "159721", label: "Roblox" },
+    { key: "edits", id: "1518", label: "Edits" },
+    { key: "gaming", id: "16057", label: "Gaming" },
     { key: "sports", id: "7887", label: "Sports" },
+    { key: "roblox", id: "159721", label: "Roblox" },
     { key: "minecraft", id: "7654", label: "Minecraft" },
-    { key: "chess", id: "88339", label: "Chess" },
-    { key: "tech", id: "62310", label: "Tech" },
+    { key: "cats", id: "7551", label: "Animals" },
     { key: "cars", id: "7953", label: "Cars" },
-    { key: "food", id: "5718", label: "Food" }
+    { key: "food", id: "5718", label: "Food" },
+    { key: "tech", id: "62310", label: "Tech" }
   ];
 
   // Zero-Hop Hashtag ID Dictionary (Skips 1.1s challenge/search step completely!)
@@ -18630,22 +18633,56 @@ html.lite .vtring {
   }
 
   // Global Pre-Warmed FYP Pool (Starts warming on Hydrogen boot so clicking TikTok opens in 0ms!)
-  const TT_WARM_CACHE_KEY = "ug_tt_warm_pool_v3";
+  const TT_WARM_CACHE_KEY = "ug_tt_warm_pool_v4";
+  try { localStorage.removeItem("ug_tt_warm_pool_v3"); } catch {}
+
+  function mixAvoidStreaks(list) {
+    const pool = shuffleArray(list);
+    const out = [];
+    while (pool.length > 0) {
+      const prev = out[out.length - 1];
+      let pickIdx = 0;
+      if (prev) {
+        const diffIdx = pool.findIndex((x) =>
+          x.authorId.toLowerCase() !== prev.authorId.toLowerCase() &&
+          (!x.topicKey || !prev.topicKey || x.topicKey !== prev.topicKey)
+        );
+        if (diffIdx !== -1) pickIdx = diffIdx;
+      }
+      out.push(pool.splice(pickIdx, 1)[0]);
+    }
+    return out;
+  }
+
   let __ttGlobalPool = (function () {
     try {
       const saved = JSON.parse(localStorage.getItem(TT_WARM_CACHE_KEY) || "{}");
       if (saved && Array.isArray(saved.items) && saved.items.length > 0 && Date.now() - (saved.ts || 0) < 35 * 60 * 1000) {
-        return shuffleArray(saved.items);
+        return mixAvoidStreaks(saved.items);
       }
     } catch {}
     return [];
   })();
   const __ttGlobalCursors = {};
   const __ttListeners = new Set();
+  let __ttSourceDeck = [];
+
+  function drawNextFypSources(count) {
+    const picked = [];
+    const usedKeys = new Set();
+    while (picked.length < count) {
+      if (__ttSourceDeck.length === 0) __ttSourceDeck = shuffleArray(CURATED_SAFE_CHALLENGES);
+      const next = __ttSourceDeck.shift();
+      if (!next || usedKeys.has(next.key)) continue;
+      usedKeys.add(next.key);
+      picked.push(next);
+    }
+    return picked;
+  }
 
   function saveWarmPool(items) {
     try {
-      localStorage.setItem(TT_WARM_CACHE_KEY, JSON.stringify({ ts: Date.now(), items: items.slice(0, 32) }));
+      localStorage.setItem(TT_WARM_CACHE_KEY, JSON.stringify({ ts: Date.now(), items: items.slice(0, 36) }));
     } catch {}
   }
 
@@ -18668,15 +18705,21 @@ html.lite .vtring {
   }
 
   let __ttBootStarted = false;
-  async function warmGlobalTikTokPool(batchChannels = 2, priority = false) {
-    const chs = shuffleArray(CURATED_SAFE_CHALLENGES).slice(0, batchChannels);
+  async function warmGlobalTikTokPool(batchChannels = 4, priority = false) {
+    const chs = drawNextFypSources(Math.max(3, batchChannels));
     for (const ch of chs) {
       try {
-        const cur = __ttGlobalCursors[ch.id] !== undefined ? __ttGlobalCursors[ch.id] : (Math.floor(Math.random() * 5) * 16);
-        const j = await tikwmCall("challenge/posts", `challenge_id=${ch.id}&count=14&cursor=${cur}`, priority);
-        __ttGlobalCursors[ch.id] = Number(j?.data?.cursor) || (cur + 14);
-        const raw = Array.isArray(j?.data?.videos) ? j.data.videos : [];
-        const authorSet = new Set();
+        let raw = [];
+        if (ch.feedRegion) {
+          const j = await tikwmCall("feed/list", `region=${encodeURIComponent(ch.feedRegion)}&count=12`, priority);
+          raw = Array.isArray(j?.data) ? j.data : (Array.isArray(j?.data?.videos) ? j.data.videos : []);
+        } else {
+          const cur = __ttGlobalCursors[ch.id] !== undefined ? __ttGlobalCursors[ch.id] : (Math.floor(Math.random() * 6) * 12);
+          const j = await tikwmCall("challenge/posts", `challenge_id=${ch.id}&count=10&cursor=${cur}`, priority);
+          __ttGlobalCursors[ch.id] = Number(j?.data?.cursor) || (cur + 10);
+          raw = Array.isArray(j?.data?.videos) ? j.data.videos : [];
+        }
+        const authorSet = new Set(__ttGlobalPool.slice(-20).map((x) => x.authorId.toLowerCase()));
         const fresh = [];
         for (const r of raw) {
           const m = mapTikwmVideo(r);
@@ -18684,16 +18727,22 @@ html.lite .vtring {
           const ak = m.authorId.toLowerCase();
           if (authorSet.has(ak)) continue;
           authorSet.add(ak);
+          m.topicKey = ch.key;
           fresh.push(m);
         }
-        const ordered = orderFastStartVideos(fresh);
+        // Cap each source to 3 clips so no single topic ever dominates the feed
+        const ordered = orderFastStartVideos(fresh).slice(0, 3);
         if (ordered.length > 0) {
           const existingIds = new Set(__ttGlobalPool.map((x) => x.id));
           const uniqueNew = ordered.filter((x) => !existingIds.has(x.id));
-          __ttGlobalPool = [...__ttGlobalPool, ...uniqueNew];
-          saveWarmPool(__ttGlobalPool);
-          if (__ttGlobalPool[0]?.mp4Url) prewarmFirstMp4Bytes(__ttGlobalPool[0].mp4Url);
-          __ttListeners.forEach((fn) => fn(__ttGlobalPool));
+          if (uniqueNew.length > 0) {
+            const head = __ttGlobalPool.slice(0, 1);
+            const rest = mixAvoidStreaks([...__ttGlobalPool.slice(1), ...uniqueNew]);
+            __ttGlobalPool = [...head, ...rest];
+            saveWarmPool(__ttGlobalPool);
+            if (__ttGlobalPool[0]?.mp4Url) prewarmFirstMp4Bytes(__ttGlobalPool[0].mp4Url);
+            __ttListeners.forEach((fn) => fn(__ttGlobalPool));
+          }
         }
       } catch {}
     }
@@ -18704,12 +18753,12 @@ html.lite .vtring {
     if (!__ttBootStarted) {
       __ttBootStarted = true;
       if (__ttGlobalPool[0]?.mp4Url) prewarmFirstMp4Bytes(__ttGlobalPool[0].mp4Url);
-      warmGlobalTikTokPool(__ttGlobalPool.length > 0 ? 1 : 2, false);
+      warmGlobalTikTokPool(__ttGlobalPool.length > 0 ? 3 : 4, false);
     }
   }, 120);
 
   const EXPLORE_TOPICS = [
-    "Gaming", "Roblox", "Chess", "Minecraft", "Memes", "Sports", "Tech", "Cars", "Food", "Coding", "Football", "Basketball"
+    "Funny", "Memes", "Edits", "Gaming", "Sports", "Roblox", "Minecraft", "Tech", "Cars", "Food", "Football", "Basketball"
   ];
 
   function TikTokView({ toast }) {
@@ -18778,6 +18827,9 @@ html.lite .vtring {
       return (arr || []).filter((v) => v && v.mp4Url && !blockedAuthorsRef.current.has(v.authorId.toLowerCase()));
     }, []);
 
+    const fypIdxRef = useRef(0);
+    useEffect(() => { fypIdxRef.current = fypIdx; }, [fypIdx]);
+
     // Subscribe to background pre-warm updates for 0ms instant feed population!
     useEffect(() => {
       const onPoolUpdate = (pool) => {
@@ -18787,13 +18839,17 @@ html.lite .vtring {
           if (prev.length === 0) return clean;
           const seen = new Set(prev.map((p) => p.id));
           const extra = clean.filter((c) => !seen.has(c.id));
-          return extra.length > 0 ? [...prev, ...extra] : prev;
+          if (extra.length === 0) return prev;
+          const lockEnd = Math.min(prev.length, fypIdxRef.current + 1);
+          const locked = prev.slice(0, lockEnd);
+          const upcoming = mixAvoidStreaks([...prev.slice(lockEnd), ...extra]);
+          return [...locked, ...upcoming];
         });
         setFypLoading(false);
       };
       __ttListeners.add(onPoolUpdate);
       if (__ttGlobalPool.length === 0) {
-        warmGlobalTikTokPool(2, true);
+        warmGlobalTikTokPool(4, true);
       } else {
         setFypVideos(filterAllowedVideos(__ttGlobalPool));
         setFypLoading(false);
@@ -18805,7 +18861,7 @@ html.lite .vtring {
       if (fypFetchingRef.current) return;
       fypFetchingRef.current = true;
       if (!append && __ttGlobalPool.length === 0) setFypLoading(true);
-      await warmGlobalTikTokPool(1, !append);
+      await warmGlobalTikTokPool(3, !append);
       setFypLoading(false);
       fypFetchingRef.current = false;
     }, []);
