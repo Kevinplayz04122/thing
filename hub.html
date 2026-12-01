@@ -1045,9 +1045,10 @@ body.perf-mode *, body.perf-mode *::before, body.perf-mode *::after {
    HYDROGEN GAMES DENSE ROUNDED-SQUARE GRID (hydrogen://games)
    ============================================================================ */
 .ox-games-wrap {
-  max-width: 1180px;
-  margin: 0 auto;
-  padding: 28px 32px 110px;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 14px 18px 104px;
 }
 .ox-games-head {
   display: flex;
@@ -1866,10 +1867,19 @@ body.perf-mode *, body.perf-mode *::before, body.perf-mode *::after {
   object-fit: cover;
 }
 
-/* Games Hub Hero & Enhanced Tiles */
+/* Games Hub Full-Width Layout & Enhanced Tiles */
 .ox-games-wrap {
-  max-width: 1260px !important;
-  padding: 24px 32px 116px !important;
+  width: 100% !important;
+  max-width: none !important;
+  margin: 0 !important;
+  padding: 14px 18px 104px !important;
+}
+.ox-games-topbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
 }
 .ox-games-hero {
   position: relative;
@@ -16418,7 +16428,7 @@ html.lite .vtring {
   const MOTTOS = [
     "i cant do Nathan",
     "homework can definitely wait",
-    "100% undetected • zero blocks",
+    "late night sessions",
     "press play, forget class",
     "powered by hydrogen"
   ];
@@ -16438,7 +16448,7 @@ html.lite .vtring {
     "watermelon-cat-cat.gif",
     "\"i was scrolling around the internet... and it said i got a virus\"",
     "can you believe it guys? christmas is in a week! woohoo! i am so happy about this information.",
-    "100% opsec",
+    "zero lag",
     "anything but work ig",
     "#holyairball",
     "frutiger aero is so nostalgic, i swear its like back then was like the past or something",
@@ -17191,7 +17201,7 @@ html.lite .vtring {
       className: "ox-game-tile",
       style: { background: `linear-gradient(135deg, hsl(${hVal} 54% 26%), hsl(${(hVal + 45) % 360} 58% 11%))` },
       onClick: () => onPlay(game),
-      title: opensBlank ? `${game.name} • Opens directly in about:blank` : game.name
+      title: game.name
     },
       (!src || imgState >= 1) ? h("span", { className: "ox-game-tile-fallback" }, initials) : null,
       src ? h("img", {
@@ -17202,7 +17212,6 @@ html.lite .vtring {
         referrerPolicy: "no-referrer",
         onError: () => setImgState(2)
       }) : null,
-      opensBlank ? h("span", { className: "ox-ab-tag" }, "about:blank ↗") : null,
       isFav ? h("span", { className: "ox-fav-pin" }, "★") : null,
       !opensBlank && isInstalled ? h("span", {
         style: { position: "absolute", top: 6, left: 6, width: 7, height: 7, borderRadius: "50%", background: "#22c55e", boxShadow: "0 0 6px #22c55e", zIndex: 3 }
@@ -17220,7 +17229,7 @@ html.lite .vtring {
 
   function GamesView({ query, onQuery, onPlay, installedMap, favMap, onToggleFav, recentList, noAds, onEnableNoAds }) {
     const [cat, setCat] = useState("All");
-    const [visibleCount, setVisibleCount] = useState(108);
+    const [visibleCount, setVisibleCount] = useState(180);
     const sentinelRef = useRef(null);
 
     const favCount = useMemo(() => Object.keys(favMap || {}).filter((k) => favMap[k]).length, [favMap]);
@@ -17240,7 +17249,7 @@ html.lite .vtring {
     }, [query, cat, favMap, recentList, installedMap]);
 
     useEffect(() => {
-      setVisibleCount(108);
+      setVisibleCount(180);
     }, [query, cat]);
 
     useEffect(() => {
@@ -17248,7 +17257,7 @@ html.lite .vtring {
       if (!el || visibleCount >= list.length) return;
       const io = new IntersectionObserver((entries) => {
         if (entries.some((e) => e.isIntersecting)) {
-          setVisibleCount((v) => Math.min(list.length, v + 108));
+          setVisibleCount((v) => Math.min(list.length, v + 140));
         }
       }, { rootMargin: "0px 0px 900px 0px" });
       io.observe(el);
@@ -17264,45 +17273,36 @@ html.lite .vtring {
     };
 
     return h("section", { className: "view", id: "ox-games" },
-      h(SideAdBanners, { noAds, onEnableNoAds }),
       h("div", { className: "ox-games-wrap" },
-        h("div", { className: "ox-games-hero" },
-          h("div", { className: "ox-games-hero-left" },
-            h("span", { className: "ox-games-kicker" }, "⚡ Direct about:blank Launch Active"),
-            h("h2", { className: "ox-games-title", style: { marginTop: 2 } }, "Hydrogen Arcade"),
-            h("div", { className: "ox-games-sub" }, `${list.length.toLocaleString()} unblocked titles • 1-click cloaked about:blank tabs with zero external site redirects`)
+        h("div", { className: "ox-games-topbar" },
+          h("div", { className: "ox-games-search-box" },
+            h(SearchIcon),
+            h("input", {
+              type: "text",
+              spellCheck: false,
+              placeholder: "Search...",
+              value: query,
+              onChange: (e) => onQuery(e.target.value)
+            }),
+            query ? h("button", {
+              type: "button",
+              onClick: () => onQuery(""),
+              style: { color: "#a1a1aa", fontSize: 14, lineHeight: 1 }
+            }, "×") : null
           ),
-          h("div", { className: "ox-games-controls" },
-            h("div", { className: "ox-games-search-box" },
-              h(SearchIcon),
-              h("input", {
-                type: "text",
-                spellCheck: false,
-                placeholder: "Search 1,380+ games...",
-                value: query,
-                onChange: (e) => onQuery(e.target.value)
-              }),
-              query ? h("button", {
-                type: "button",
-                onClick: () => onQuery(""),
-                style: { color: "#a1a1aa", fontSize: 14, lineHeight: 1 }
-              }, "×") : null
-            ),
-            h("button", { type: "button", className: "ox-random-btn", onClick: handleRandomGame, title: "Launch a random game" }, "🎲 Surprise Me")
+          h("button", { type: "button", className: "ox-random-btn", onClick: handleRandomGame, title: "Random" }, "🎲 Random"),
+          h("div", { className: "ox-filter-row", style: { marginBottom: "0 !important", flex: 1 } },
+            HYDROGEN_GAME_CATS.map((c) => {
+              const extra = c === "Favorites" && favCount > 0 ? ` (${favCount})`
+                : c === "Recent" && recentList.length > 0 ? ` (${recentList.length})`
+                : "";
+              return h("button", {
+                key: c,
+                className: "ox-filter-pill" + (cat === c ? " on" : ""),
+                onClick: () => setCat(c)
+              }, c + extra);
+            })
           )
-        ),
-
-        h("div", { className: "ox-filter-row" },
-          HYDROGEN_GAME_CATS.map((c) => {
-            const extra = c === "Favorites" && favCount > 0 ? ` (${favCount})`
-              : c === "Recent" && recentList.length > 0 ? ` (${recentList.length})`
-              : "";
-            return h("button", {
-              key: c,
-              className: "ox-filter-pill" + (cat === c ? " on" : ""),
-              onClick: () => setCat(c)
-            }, c + extra);
-          })
         ),
 
         list.length === 0
@@ -17979,7 +17979,7 @@ html.lite .vtring {
         const webList = [];
         if (isUrlLike(clean)) {
           const norm = /^https?:\/\//i.test(clean) ? clean : "https://" + clean;
-          webList.push({ title: `🌐 Open ${norm}`, url: norm, snippet: `Open ${norm} directly in unblocked view.` });
+          webList.push({ title: `🌐 Open ${norm}`, url: norm, snippet: `Open ${norm}` });
         }
         if (ddgSearch?.AbstractText && ddgSearch?.AbstractURL) {
           webList.push({ title: ddgSearch.Heading || clean, url: ddgSearch.AbstractURL, snippet: ddgSearch.AbstractText });
@@ -18059,7 +18059,7 @@ html.lite .vtring {
       h("div", { className: "gbrowser-root" },
         !isSearching ? (
           h("div", { className: "gbrowser-idle" },
-            h("h1", { style: { fontSize: "clamp(28px, 4.5vw, 46px)", fontWeight: 700, letterSpacing: "-0.03em", marginBottom: 20 } }, `${searchEngine || "DuckDuckGo"} Unblocked`),
+            h("h1", { style: { fontSize: "clamp(28px, 4.5vw, 46px)", fontWeight: 700, letterSpacing: "-0.03em", marginBottom: 20 } }, `${searchEngine || "DuckDuckGo"}`),
             h("form", { className: "glass-panel", onSubmit: handleSubmit, autoComplete: "off" },
               h(SearchIcon),
               h("input", { className: "glass-input", type: "text", spellCheck: false, placeholder: `Search ${searchEngine || "DuckDuckGo"} or enter any URL...`, value: query, onChange: (e) => handleInput(e.target.value) }),
@@ -18323,7 +18323,7 @@ html.lite .vtring {
         h("div", { className: "chips" },
           YT_PRESETS.map((p) => h("button", { key: p.label, className: "chip", onClick: () => { setSearchQ(p.q); searchYouTube(p.q); } }, p.label))
         ),
-        loading ? h("div", { className: "empty" }, "Fetching unblocked YouTube videos...") :
+        loading ? h("div", { className: "empty" }, "Loading videos...") :
         h("div", { className: "grid", style: { gridTemplateColumns: "repeat(auto-fill, minmax(250px, 1fr))", gap: 16 } },
           videos.map((v) =>
             h("div", { key: v.id, className: "card", onClick: () => selectVideo(v) },
@@ -28583,8 +28583,8 @@ html.lite .vtring {
       game.thumb ? h("img", { src: game.thumb, alt: "", style: { width: 120, height: 120, objectFit: "cover", borderRadius: 18, border: "1px solid rgba(255,255,255,0.12)", boxShadow: "0 12px 40px rgba(0,0,0,0.5)" } }) : h("div", { style: { fontSize: 44 } }, "🎮"),
       h("h3", { style: { fontSize: 20, fontWeight: 800 } }, game.name),
       h("p", { style: { fontSize: 13, color: "var(--muted)", maxWidth: 440, lineHeight: 1.5 } },
-        "Launch directly inside a cloaked about:blank tab."),
-      h("button", { className: "btn", onClick: () => { openCloaked({ src: href }, loadSettings(), game); } }, "Launch " + game.name + " in about:blank ↗")
+        "Opens in a separate window."),
+      h("button", { className: "btn", onClick: () => { openCloaked({ src: href }, loadSettings(), game); } }, "Open " + game.name + " ↗")
     );
   }
 
@@ -28595,9 +28595,9 @@ html.lite .vtring {
 
     return h("div", { id: "player" },
       h("div", { className: "bar" },
-        h("button", { className: "pill", onClick: onClose }, "← Back to Hydrogen"),
+        h("button", { className: "pill", onClick: onClose }, "← Back"),
         h("div", { className: "ttl" }, game.name),
-        h("button", { className: "pill", onClick: () => openCloaked(source, loadSettings(), game) }, "about:blank ↗"),
+        h("button", { className: "pill", onClick: () => openCloaked(source, loadSettings(), game) }, "Pop out ↗"),
         h("button", { className: "pill", onClick: () => setNonce((n) => n + 1) }, "Reload"),
         h("button", { className: "pill", onClick: () => frameRef.current?.requestFullscreen?.() }, "Fullscreen")
       ),
@@ -28624,7 +28624,7 @@ html.lite .vtring {
       h("div", { style: { height: 38, background: "rgba(10,10,14,0.92)", borderBottom: "1px solid var(--border)", display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 14px", flexShrink: 0 } },
         h("strong", { style: { fontSize: 13 } }, `🎮 ${game.name}`),
         h("div", { style: { display: "flex", gap: 8 } },
-          h("button", { className: "btn ghost sm", style: { height: 26 }, onClick: () => openCloaked(source, loadSettings(), game) }, "↗ about:blank"),
+          h("button", { className: "btn ghost sm", style: { height: 26 }, onClick: () => openCloaked(source, loadSettings(), game) }, "↗ Pop out"),
           h("button", { className: "btn ghost sm", style: { height: 26 }, onClick: () => setNonce((n) => n + 1) }, "↻ Reload"),
           h("button", { className: "btn ghost sm", style: { height: 26 }, onClick: () => frameRef.current?.requestFullscreen?.() }, "⛶ Fullscreen")
         )
@@ -29814,8 +29814,8 @@ html.lite .vtring {
           type: "button",
           className: "ox-omni-cloak-btn",
           onClick: onCloakHub,
-          title: "Open entire Hydrogen Hub in a cloaked about:blank tab"
-        }, "about:blank ↗") : null,
+          title: "Open in new window"
+        }, "↗") : null,
         h("div", { id: "ox-loadbar" },
           h("div", { id: "ox-loadbar-fill", className: loadingTick === "running" ? "running" : loadingTick === "done" ? "done" : "" })
         )
@@ -30130,9 +30130,9 @@ html.lite .vtring {
       // 99nz.hodlpartners.com games ALWAYS launch directly in a new cloaked about:blank tab (1 click, zero 99nz URL hop!)
       if (is99nzGame(g) || settings.openIn === "about_blank" || settings.cloak) {
         if (!openCloaked(frameSource(g), settings, g)) {
-          toast("Popup blocked — allow popups for instant about:blank launch");
+          toast("Popup blocked — allow popups to open");
         } else {
-          toast(`Opened ${g.name} in about:blank ↗`);
+          toast(`Opened ${g.name}`);
         }
         return;
       }
