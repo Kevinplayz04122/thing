@@ -21,9 +21,9 @@ function once(label, marker, anchor, build) {
 // ---------------------------------------------------------------- 1. games with embedding forbidden
 once(
   "frame-blocked host list",
-  "/* OXYGEN-FRAME-BLOCKED */",
+  "/* HYDROGEN-FRAME-BLOCKED */",
   "function frameSource(game) {",
-  (a) => `/* OXYGEN-FRAME-BLOCKED */
+  (a) => `/* HYDROGEN-FRAME-BLOCKED */
   // Hosts verified (response headers, 2026-11-26) to forbid framing by other sites: 99nz.hodlpartners.com sends
   // "Content-Security-Policy: frame-ancestors 'self'". poki.com also blocks framing. Direct navigation works.
   const FRAME_BLOCKED_HOSTS = new Set(["99nz.hodlpartners.com", "poki.com", "www.poki.com"]);
@@ -34,7 +34,7 @@ once(
 );
 
 {
-  const marker = "/* OXYGEN-FRAME-BLOCKED-RETURN */";
+  const marker = "/* HYDROGEN-FRAME-BLOCKED-RETURN */";
   if (html.includes(marker)) log.push("skip (already applied): frameSource blocked flag");
   else {
     const target = "    return { src: activeUrl };\n  }\n\n  const FRAME_ALLOW";
@@ -50,9 +50,9 @@ once(
 
 once(
   "EmbedBlockedCard component",
-  "/* OXYGEN-EMBED-CARD */",
+  "/* HYDROGEN-EMBED-CARD */",
   "function Player({ game, onClose }) {",
-  (a) => `/* OXYGEN-EMBED-CARD */
+  (a) => `/* HYDROGEN-EMBED-CARD */
   function EmbedBlockedCard({ game, href }) {
     let host = href;
     try { host = new URL(href, location.href).hostname; } catch {}
@@ -69,7 +69,7 @@ once(
 );
 
 {
-  const marker = "/* OXYGEN-PLAYER-BLOCKED */";
+  const marker = "/* HYDROGEN-PLAYER-BLOCKED */";
   if (html.includes(marker)) log.push("skip (already applied): Player blocked branch");
   else {
     const re = /h\("iframe", \{ key: `\$\{game\.slug\}_\$\{nonce\}`, ref: frameRef, title: game\.name, src: source\.src, srcDoc: source\.srcdoc, allow: FRAME_ALLOW, allowFullScreen: true \}\)/;
@@ -80,7 +80,7 @@ once(
 }
 
 {
-  const marker = "/* OXYGEN-TAB-BLOCKED */";
+  const marker = "/* HYDROGEN-TAB-BLOCKED */";
   if (html.includes(marker)) log.push("skip (already applied): GameTabView blocked branch");
   else {
     const re = /h\("iframe", \{\s*key: `\$\{game\.slug\}_tab_\$\{nonce\}`,[\s\S]*?allowFullScreen: true\s*\}\)/;
@@ -92,7 +92,7 @@ once(
 
 // ---------------------------------------------------------------- 2. chat UI polish
 const CHAT_CSS = `
-/* OXYGEN-CHAT-POLISH-V4 */
+/* HYDROGEN-CHAT-POLISH-V4 */
 .dc-root { -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
 .dc-root * { scrollbar-width: thin; scrollbar-color: rgba(255,255,255,0.18) transparent; }
 .dc-root *::-webkit-scrollbar { width: 9px; height: 9px; }
@@ -172,7 +172,7 @@ if (html.includes(".dc-guild-item") || html.includes('id="x0c"')) {
 } else {
   once(
     "chat polish CSS",
-    "/* OXYGEN-CHAT-POLISH-V4 */",
+    "/* HYDROGEN-CHAT-POLISH-V4 */",
     "</style>",
     (a) => CHAT_CSS + a
   );
