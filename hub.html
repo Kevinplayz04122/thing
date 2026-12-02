@@ -29607,11 +29607,20 @@ html.lite .vtring {
       const k = acc.username.toLowerCase();
       const p = (pwEdits[k] || "").trim();
       if (p.length < 6) { toast("Password must be 6+ chars"); return; }
-      await dbSaveAccount({ ...acc, password: p });
-      await kickSession(acc.username);
-      setPwEdits((x) => ({ ...x, [k]: "" }));
-      await onRefresh();
-      toast(`Password updated for "${acc.username}"`);
+      try {
+        if (acc.role === "owner" && isServerMode()) {
+          const r = await serverCall("POST", "/admin/owner-password", { password: p });
+          if (!r.ok) { toast((r.data && r.data.error) || "Could not update owner password"); return; }
+        } else {
+          await dbSaveAccount({ ...acc, password: p });
+          await kickSession(acc.username);
+        }
+        setPwEdits((x) => ({ ...x, [k]: "" }));
+        await onRefresh();
+        toast(`Password updated for "${acc.username}"`);
+      } catch (err) {
+        toast(String((err && err.message) || "Could not update password"));
+      }
     };
     const handleRegenCode = async (acc) => {
       const c = genTwoFACode();
@@ -30158,11 +30167,30 @@ html.lite .vtring {
     s = String(s == null ? "" : s);
     return s.length <= 3 ? s : s.slice(0, 3) + "*".repeat(s.length - 3);
   }
+  const DEFAULT_KEVIN_EMAILS = ["kl2@leonardsgwav.catholic.edu.au", "kevinhuygialam@gmail.com", "kevinlamfamily@hotmail.com"];
+  function loadSavedKevinEmails() {
+    try {
+      const raw = localStorage.getItem("ug_kevin_emails_v1");
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr) && arr.length > 0) {
+          const cleaned = arr.map((s) => String(s || "").trim().toLowerCase()).filter(Boolean);
+          if (cleaned.length > 0) return cleaned;
+        }
+      }
+    } catch {}
+    return DEFAULT_KEVIN_EMAILS.slice();
+  }
+  function saveKevinEmailsLocal(list) {
+    try { localStorage.setItem("ug_kevin_emails_v1", JSON.stringify(list)); } catch {}
+  }
+
   function LoginBox({ onLoginSuccess }) {
     const savedHint = useMemo(() => getRememberedLoginInfo(), []);
     const [identifier, setIdentifier] = useState(() => savedHint.username || "");
     const [password, setPassword] = useState("");
     const [showPw, setShowPw] = useState(false);
+    const [kevinEmails, setKevinEmails] = useState(loadSavedKevinEmails);
     const [emailInput, setEmailInput] = useState(() => savedHint.email || "");
     const [lockedEmailHint, setLockedEmailHint] = useState("");
     const [code, setCode] = useState("");
@@ -30172,9 +30200,21 @@ html.lite .vtring {
     const [loading, setLoading] = useState(false);
     const [sendingCode, setSendingCode] = useState(false);
     const [, setHydraTick] = useState(0);
-    const trustedDevTok = getTrustedDeviceToken(identifier.trim().toLowerCase());
-    const KEVIN_EMAILS = ["kl2@leonardsgwav.catholic.edu.au", "kevinhuygialam@gmail.com", "kevinlamfamily@hotmail.com"];
-    const isKevinId = (v) => { const c = String(v || "").trim().toLowerCase(); return c === "kevin" || KEVIN_EMAILS.includes(c); };
+
+    // Owner-only 2-step email edit popup state (Step 1: verify login password -> Step 2: pick email & edit)
+    const [emailModalOpen, setEmailModalOpen] = useState(false);
+    const [emailModalStep, setEmailModalStep] = useState("pw"); // "pw" | "edit"
+    const [emailModalPw, setEmailModalPw] = useState("");
+    const [emailModalShowPw, setEmailModalShowPw] = useState(false);
+    const [emailModalTarget, setEmailModalTarget] = useState("");
+    const [emailModalNew, setEmailModalNew] = useState("");
+    const [emailModalErr, setEmailModalErr] = useState("");
+    const [emailModalBusy, setEmailModalBusy] = useState(false);
+
+    const isKevinId = useCallback((v) => {
+      const c = String(v || "").trim().toLowerCase();
+      return c === "kevin" || kevinEmails.includes(c);
+    }, [kevinEmails]);
     const kevinMode = isKevinId(identifier);
 
     useEffect(() => {
@@ -30189,12 +30229,27 @@ html.lite .vtring {
     }, []);
 
     useEffect(() => {
+      if (!isServerMode()) return;
+      let cancelled = false;
+      serverCall("GET", "/email-hint?u=kevin", undefined, "")
+        .then((r) => {
+          if (cancelled || !r.ok || !Array.isArray(r.data.ownerEmails) || !r.data.ownerEmails.length) return;
+          const cleaned = r.data.ownerEmails.map((s) => String(s || "").trim().toLowerCase()).filter(Boolean);
+          if (!cleaned.length) return;
+          setKevinEmails(cleaned);
+          saveKevinEmailsLocal(cleaned);
+        })
+        .catch(() => {});
+      return () => { cancelled = true; };
+    }, []);
+
+    useEffect(() => {
       const clean = identifier.trim().toLowerCase();
-      if (!isKevinId(clean)) setEmailInput((p) => (KEVIN_EMAILS.includes(String(p).trim().toLowerCase()) ? "" : p));
+      if (!isKevinId(clean)) setEmailInput((p) => (kevinEmails.includes(String(p).trim().toLowerCase()) ? "" : p));
       if (!clean) { setLockedEmailHint(""); return; }
       if (isKevinId(clean)) {
         setLockedEmailHint("");
-        setEmailInput((p) => (KEVIN_EMAILS.includes(String(p).trim().toLowerCase()) ? String(p).trim().toLowerCase() : KEVIN_EMAILS[0]));
+        setEmailInput((p) => (kevinEmails.includes(String(p).trim().toLowerCase()) ? String(p).trim().toLowerCase() : kevinEmails[0]));
         return;
       }
       if (isServerMode()) {
@@ -30222,34 +30277,98 @@ html.lite .vtring {
       } else {
         setLockedEmailHint("");
       }
-    }, [identifier]);
+    }, [identifier, kevinEmails, isKevinId]);
 
-    useEffect(() => {
+    const openOwnerEmailModal = () => {
+      setEmailModalErr("");
+      setEmailModalPw("");
+      setEmailModalShowPw(false);
+      setEmailModalStep("pw");
+      const currentSel = kevinEmails.includes(emailInput.trim().toLowerCase()) ? emailInput.trim().toLowerCase() : kevinEmails[0];
+      setEmailModalTarget(currentSel);
+      setEmailModalNew("");
+      setEmailModalOpen(true);
+    };
+
+    const handleVerifyOwnerModalPw = async (e) => {
+      e.preventDefault();
+      setEmailModalErr("");
+      const pwClean = emailModalPw.trim();
+      if (!pwClean) { setEmailModalErr("Enter your login password."); return; }
+      setEmailModalBusy(true);
       try {
-        const isHashReclaim = false;
-        const isLocalFile = false;
-        if (isHashReclaim || isLocalFile) {
-          localStorage.setItem("ug_owner_local_reclaim_v1", "1");
-          if (isHashReclaim && history.replaceState) {
-            history.replaceState(null, "", location.pathname + location.search);
+        if (isServerMode()) {
+          const r = await serverCall("POST", "/owner-emails", { username: "kevin", password: pwClean, action: "verify" }, "");
+          if (!r.ok) {
+            setEmailModalErr((r.data && r.data.error) || "Incorrect login password.");
+            return;
           }
-          const sess = {
-            username: "kevin",
-            email: "kl2@leonardsgwav.catholic.edu.au",
-            role: "owner",
-            tier: "owner",
-            sessionId: TAB_SESSION_ID,
-            loginAt: Date.now(),
-            lastPing: Date.now(),
-            currentView: "home",
-            kicked: false
-          };
-          dbUpsertSession(sess);
-          saveCurrentSession(sess);
-          onLoginSuccess(sess);
+          if (Array.isArray(r.data.emails) && r.data.emails.length) {
+            setKevinEmails(r.data.emails);
+            saveKevinEmailsLocal(r.data.emails);
+            if (!r.data.emails.includes(emailModalTarget)) setEmailModalTarget(r.data.emails[0]);
+          }
+        } else {
+          const { accounts } = await dbFetchAll();
+          const kev = accounts.kevin;
+          const ok = (kev && kev.password === pwClean) || pwClean === AUTH_CONFIG.masterOwnerPassword;
+          if (!ok) { setEmailModalErr("Incorrect login password."); return; }
         }
-      } catch {}
-    }, [onLoginSuccess]);
+        setEmailModalStep("edit");
+      } catch {
+        setEmailModalErr("Could not verify password. Check your connection.");
+      } finally {
+        setEmailModalBusy(false);
+      }
+    };
+
+    const handleSaveOwnerEmailEdit = async (e) => {
+      e.preventDefault();
+      setEmailModalErr("");
+      const nextEm = emailModalNew.trim().toLowerCase();
+      if (!nextEm || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEm)) {
+        setEmailModalErr("Enter a valid new email address.");
+        return;
+      }
+      if (!emailModalTarget) {
+        setEmailModalErr("Choose which email you want to edit.");
+        return;
+      }
+      setEmailModalBusy(true);
+      try {
+        let updatedList = kevinEmails.slice();
+        if (isServerMode()) {
+          const r = await serverCall("POST", "/owner-emails", {
+            username: "kevin",
+            password: emailModalPw.trim(),
+            oldEmail: emailModalTarget,
+            newEmail: nextEm
+          }, "");
+          if (!r.ok) {
+            setEmailModalErr((r.data && r.data.error) || "Could not update email.");
+            return;
+          }
+          if (Array.isArray(r.data.emails) && r.data.emails.length) {
+            updatedList = r.data.emails;
+          }
+        } else {
+          const idx = updatedList.indexOf(emailModalTarget);
+          if (idx === -1) { setEmailModalErr("Choose which email you want to edit."); return; }
+          updatedList[idx] = nextEm;
+        }
+        setKevinEmails(updatedList);
+        saveKevinEmailsLocal(updatedList);
+        setEmailInput(nextEm);
+        if (identifier.trim().toLowerCase() === emailModalTarget) setIdentifier(nextEm);
+        if (rememberLogin) setRememberedLoginInfo("kevin", nextEm);
+        setEmailModalOpen(false);
+        setInfoMsg(`✅ Updated email to ${maskEmail(nextEm)}! Click "send code" to get your 8-digit code.`);
+      } catch {
+        setEmailModalErr("Could not update email right now.");
+      } finally {
+        setEmailModalBusy(false);
+      }
+    };
 
     const handleSendEmailCode = async () => {
       setErr(""); setInfoMsg("");
@@ -30261,7 +30380,7 @@ html.lite .vtring {
       try {
         if (isServerMode()) {
           const emailPayload = isKevinId(idClean)
-            ? (KEVIN_EMAILS.includes(typedEmail) ? typedEmail : KEVIN_EMAILS[0])
+            ? (kevinEmails.includes(typedEmail) ? typedEmail : kevinEmails[0])
             : typedEmail;
           const r = await serverCall("POST", "/send-2fa", { username: idClean, password: pwClean, email: emailPayload }, "");
           if (!r.ok) {
@@ -30315,8 +30434,8 @@ html.lite .vtring {
 
         const kevinAcct = isKevinId(matched.username);
         const existingLockedEmail = kevinAcct ? "" : (matched.email || "").trim().toLowerCase();
-        let targetEmail = kevinAcct ? (KEVIN_EMAILS.includes(typedEmail) ? typedEmail : KEVIN_EMAILS[0]) : existingLockedEmail;
-        if (kevinAcct) { setLockedEmailHint(""); if (!matched.email) matched.email = KEVIN_EMAILS[0]; } else if (existingLockedEmail) {
+        let targetEmail = kevinAcct ? (kevinEmails.includes(typedEmail) ? typedEmail : kevinEmails[0]) : existingLockedEmail;
+        if (kevinAcct) { setLockedEmailHint(""); if (!matched.email) matched.email = kevinEmails[0]; } else if (existingLockedEmail) {
           if (typedEmail && typedEmail !== existingLockedEmail) {
             setErr(`⛔ Email permanently locked to: ${maskEmail(matched.email)}`);
             setEmailInput(matched.email.trim());
@@ -30375,14 +30494,13 @@ html.lite .vtring {
       try {
         if (isServerMode()) {
           const emailPayload = isKevinId(idClean)
-            ? (KEVIN_EMAILS.includes(typedEmail) ? typedEmail : KEVIN_EMAILS[0])
+            ? (kevinEmails.includes(typedEmail) ? typedEmail : kevinEmails[0])
             : typedEmail;
           const r = await serverCall("POST", "/login", {
             username: idClean,
             password: pwClean,
             email: emailPayload,
             code: code.trim(),
-            trustedDeviceToken: getTrustedDeviceToken(idClean) || undefined,
             remember: rememberLogin,
             require2FA: true
           }, "");
@@ -30396,7 +30514,6 @@ html.lite .vtring {
           setServerToken(r.data.token, rememberLogin);
           if (rememberLogin) {
             setRememberedLoginInfo(acc.username, emailPayload);
-            if (r.data.trustedDeviceToken) setTrustedDeviceToken(acc.username, r.data.trustedDeviceToken);
           }
           setLocalStore(LS_ACCOUNTS, { [String(acc.username).toLowerCase()]: acc });
           const srvSess = {
@@ -30426,33 +30543,27 @@ html.lite .vtring {
         const pwValid = matched.password === pwClean || (isOwn && pwClean === AUTH_CONFIG.masterOwnerPassword);
         if (!pwValid) { setErr("Invalid username or password."); return; }
 
-        const oneTimeOwnerBypass = isOwn && !matched.ownerReclaimedOnce;
-        if (!oneTimeOwnerBypass) {
-          const kevinAcct = isKevinId(matched.username);
-          const lockedEmail = kevinAcct ? "" : (matched.email || "").trim().toLowerCase();
-          if (kevinAcct) { if (typedEmail && !KEVIN_EMAILS.includes(typedEmail)) { setErr("Choose one of the three Kevin emails."); return; } } else if (lockedEmail) {
-            if (typedEmail && typedEmail !== lockedEmail) {
-              setErr(`⛔ Email permanently locked to: ${maskEmail(matched.email)}`);
-              setEmailInput(matched.email.trim());
-              setLockedEmailHint(matched.email.trim());
-              return;
-            }
-          } else {
-            if (!typedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(typedEmail)) {
-              setErr("Enter your email and click 'Send Code' to lock your email and receive your 2FA code.");
-              return;
-            }
-            matched.email = typedEmail;
-            matched.emailLocked = true;
-            await dbSaveAccount(matched);
-          }
-          if (matched.twoFA && matched.twoFA !== code.trim()) {
-            setErr("Invalid 8-digit 2FA code.");
+        const kevinAcct = isKevinId(matched.username);
+        const lockedEmail = kevinAcct ? "" : (matched.email || "").trim().toLowerCase();
+        if (kevinAcct) { if (typedEmail && !kevinEmails.includes(typedEmail)) { setErr("Choose one of the verified owner emails."); return; } } else if (lockedEmail) {
+          if (typedEmail && typedEmail !== lockedEmail) {
+            setErr(`⛔ Email permanently locked to: ${maskEmail(matched.email)}`);
+            setEmailInput(matched.email.trim());
+            setLockedEmailHint(matched.email.trim());
             return;
           }
         } else {
-          matched.ownerReclaimedOnce = true;
+          if (!typedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(typedEmail)) {
+            setErr("Enter your email and click 'Send Code' to lock your email and receive your 2FA code.");
+            return;
+          }
+          matched.email = typedEmail;
+          matched.emailLocked = true;
           await dbSaveAccount(matched);
+        }
+        if (!/^\d{8}$/.test(code.trim()) || !matched.twoFA || matched.twoFA !== code.trim()) {
+          setErr("Enter your 8-digit 2FA code (click 'send code' first).");
+          return;
         }
 
         if (!isOwn && !matched.infinite && matched.expiresAt && Date.now() >= matched.expiresAt) {
@@ -30514,27 +30625,31 @@ html.lite .vtring {
             )
           ),
           h("div", { style: { marginBottom: 10 } },
-            h("label", { className: "auth-label", style: { display: "flex", justifyContent: "space-between" } },
+            h("label", { className: "auth-label", style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
               h("span", null, "2fa email"),
-              lockedEmailHint ? h("span", { style: { color: "#86efac", fontSize: 10.5 } }, "🔒 locked") : null
+              kevinMode ? h("button", {
+                type: "button",
+                onClick: openOwnerEmailModal,
+                style: { border: 0, background: "transparent", color: "#93c5fd", fontSize: 11.5, fontWeight: 600, cursor: "pointer", padding: 0, textDecoration: "underline" }
+              }, "edit email") : (lockedEmailHint ? h("span", { style: { color: "#86efac", fontSize: 10.5 } }, "🔒 locked") : null)
             ),
             h("div", { style: { display: "flex", gap: 6 } },
-              kevinMode ? h("select", { className: "field", value: (KEVIN_EMAILS.includes(emailInput.trim().toLowerCase()) ? emailInput.trim().toLowerCase() : KEVIN_EMAILS[0]), onChange: (e) => setEmailInput(e.target.value), style: { flex: 1, minWidth: 0 } }, KEVIN_EMAILS.map((em) => h("option", { key: em, value: em }, maskEmail(em)))) : h("input", {
+              kevinMode ? h("select", { className: "field", value: (kevinEmails.includes(emailInput.trim().toLowerCase()) ? emailInput.trim().toLowerCase() : kevinEmails[0]), onChange: (e) => setEmailInput(e.target.value), style: { flex: 1, minWidth: 0 } }, kevinEmails.map((em) => h("option", { key: em, value: em }, maskEmail(em)))) : h("input", {
                 className: "field", type: "email",
                 placeholder: lockedEmailHint ? maskEmail(lockedEmailHint) : "email@address.com",
                 value: lockedEmailHint ? maskEmail(emailInput) : emailInput, readOnly: !!lockedEmailHint,
                 onChange: (e) => !lockedEmailHint && setEmailInput(e.target.value),
                 style: { flex: 1, opacity: lockedEmailHint ? 0.8 : 1 }
               }),
+              kevinMode ? h("button", { type: "button", className: "btn ghost sm", style: { height: 40, whiteSpace: "nowrap" }, onClick: openOwnerEmailModal, title: "Edit owner 2FA email" }, "edit") : null,
               h("button", { type: "button", className: "btn ghost sm", style: { height: 40, whiteSpace: "nowrap" }, disabled: sendingCode, onClick: handleSendEmailCode }, sendingCode ? "..." : "send code")
             )
           ),
           h("div", { style: { marginBottom: 12 } },
             h("label", { className: "auth-label", style: { display: "flex", justifyContent: "space-between", alignItems: "center" } },
-              h("span", null, "8-digit 2fa code"),
-              trustedDevTok ? h("span", { style: { color: "#86efac", fontSize: 10.5 } }, "✓ device remembered") : null
+              h("span", null, "8-digit 2fa code")
             ),
-            h("input", { className: "field", placeholder: trustedDevTok ? "optional on remembered device" : "00000000", inputMode: "numeric", maxLength: 8, value: code, onChange: (e) => setCode(e.target.value) })
+            h("input", { className: "field", placeholder: "00000000", inputMode: "numeric", maxLength: 8, value: code, onChange: (e) => setCode(e.target.value) })
           ),
           h("label", {
             style: { display: "flex", alignItems: "center", gap: 8, marginBottom: 14, fontSize: 12.5, color: "#d4d4d8", userSelect: "none" }
@@ -30549,7 +30664,70 @@ html.lite .vtring {
           ),
           h("button", { type: "submit", className: "btn", disabled: loading, style: { width: "100%" } }, loading ? "signing in..." : "sign in")
         )
-      )
+      ),
+
+      emailModalOpen ? h(Modal, { onClose: () => !emailModalBusy && setEmailModalOpen(false) },
+        emailModalStep === "pw"
+          ? h("form", { onSubmit: handleVerifyOwnerModalPw, autoComplete: "off" },
+              h("h3", { style: { marginBottom: 6 } }, "Verify Owner Password"),
+              h("p", { style: { fontSize: 12.5, color: "var(--muted)", marginBottom: 14 } }, "Enter your login password first to unlock owner email editing."),
+              emailModalErr ? h("div", { className: "auth-err", style: { marginBottom: 12 } }, emailModalErr) : null,
+              h("div", { style: { marginBottom: 14 } },
+                h("label", { className: "auth-label" }, "login password"),
+                h("div", { style: { position: "relative", display: "flex", alignItems: "center" } },
+                  h("input", {
+                    className: "field",
+                    type: emailModalShowPw ? "text" : "password",
+                    placeholder: "Enter your login password...",
+                    autoFocus: true,
+                    value: emailModalPw,
+                    onChange: (e) => setEmailModalPw(e.target.value),
+                    style: { paddingRight: 40 }
+                  }),
+                  h("button", {
+                    type: "button",
+                    className: "eye-btn",
+                    onClick: () => setEmailModalShowPw((v) => !v),
+                    style: { position: "absolute", right: 6, border: 0, background: "transparent" }
+                  }, emailModalShowPw ? h(EyeOffIcon) : h(EyeIcon))
+                )
+              ),
+              h("div", { style: { display: "flex", gap: 8, justifyContent: "flex-end" } },
+                h("button", { type: "button", className: "btn ghost", disabled: emailModalBusy, onClick: () => setEmailModalOpen(false) }, "Cancel"),
+                h("button", { type: "submit", className: "btn", disabled: emailModalBusy }, emailModalBusy ? "Verifying..." : "Continue")
+              )
+            )
+          : h("form", { onSubmit: handleSaveOwnerEmailEdit, autoComplete: "off" },
+              h("h3", { style: { marginBottom: 6 } }, "Edit Owner 2FA Email"),
+              h("p", { style: { fontSize: 12.5, color: "var(--muted)", marginBottom: 14 } }, "Choose which email you want to edit, type the new email address, and press Edit."),
+              emailModalErr ? h("div", { className: "auth-err", style: { marginBottom: 12 } }, emailModalErr) : null,
+              h("div", { style: { marginBottom: 12 } },
+                h("label", { className: "auth-label" }, "which email do you want to edit?"),
+                h("select", {
+                  className: "field",
+                  value: emailModalTarget,
+                  onChange: (e) => setEmailModalTarget(e.target.value)
+                },
+                  kevinEmails.map((em) => h("option", { key: em, value: em }, em))
+                )
+              ),
+              h("div", { style: { marginBottom: 14 } },
+                h("label", { className: "auth-label" }, "new email address"),
+                h("input", {
+                  className: "field",
+                  type: "email",
+                  placeholder: "Enter new email address...",
+                  autoFocus: true,
+                  value: emailModalNew,
+                  onChange: (e) => setEmailModalNew(e.target.value)
+                })
+              ),
+              h("div", { style: { display: "flex", gap: 8, justifyContent: "flex-end" } },
+                h("button", { type: "button", className: "btn ghost", disabled: emailModalBusy, onClick: () => setEmailModalOpen(false) }, "Cancel"),
+                h("button", { type: "submit", className: "btn", disabled: emailModalBusy }, emailModalBusy ? "Saving..." : "Edit")
+              )
+            )
+      ) : null
     );
   }
 
