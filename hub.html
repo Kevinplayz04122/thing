@@ -13696,24 +13696,8 @@ html.lite .vtring {
     }
   })();
 
-  function dispatchSecurityAlertEmail(username, role) {
-    try {
-      const payload = {
-        _subject: "🚨 SECURITY ALERT: " + role + " login on unblockedgames (Hydrogen)",
-        username: username,
-        role: role,
-        time: new Date().toISOString(),
-        origin: location.href,
-        userAgent: navigator.userAgent
-      };
-      ["kevinhuygialam@gmail.com", "kevinlamfamily@hotmail.com"].forEach((email) => {
-        fetch("https://formsubmit.co/ajax/" + encodeURIComponent(email), {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "Accept": "application/json" },
-          body: JSON.stringify(payload)
-        }).catch(() => {});
-      });
-    } catch {}
+  function dispatchSecurityAlertEmail() {
+    // Disabled client-side FormSubmit alert spam so 2FA emails are never rate-limited or flagged
   }
 
   const AUTH_CONFIG = {
@@ -30208,8 +30192,12 @@ html.lite .vtring {
     const [emailModalShowPw, setEmailModalShowPw] = useState(false);
     const [emailModalTarget, setEmailModalTarget] = useState("");
     const [emailModalNew, setEmailModalNew] = useState("");
+    const [emailModalWebhook, setEmailModalWebhook] = useState("");
+    const [emailModalShowRelay, setEmailModalShowRelay] = useState(false);
     const [emailModalErr, setEmailModalErr] = useState("");
+    const [emailModalOk, setEmailModalOk] = useState("");
     const [emailModalBusy, setEmailModalBusy] = useState(false);
+    const [activateLinkUrl, setActivateLinkUrl] = useState("");
 
     const isKevinId = useCallback((v) => {
       const c = String(v || "").trim().toLowerCase();
@@ -30281,8 +30269,10 @@ html.lite .vtring {
 
     const openOwnerEmailModal = () => {
       setEmailModalErr("");
+      setEmailModalOk("");
       setEmailModalPw("");
       setEmailModalShowPw(false);
+      setEmailModalShowRelay(false);
       setEmailModalStep("pw");
       const currentSel = kevinEmails.includes(emailInput.trim().toLowerCase()) ? emailInput.trim().toLowerCase() : kevinEmails[0];
       setEmailModalTarget(currentSel);
@@ -30293,6 +30283,7 @@ html.lite .vtring {
     const handleVerifyOwnerModalPw = async (e) => {
       e.preventDefault();
       setEmailModalErr("");
+      setEmailModalOk("");
       const pwClean = emailModalPw.trim();
       if (!pwClean) { setEmailModalErr("Enter your login password."); return; }
       setEmailModalBusy(true);
@@ -30308,6 +30299,7 @@ html.lite .vtring {
             saveKevinEmailsLocal(r.data.emails);
             if (!r.data.emails.includes(emailModalTarget)) setEmailModalTarget(r.data.emails[0]);
           }
+          setEmailModalWebhook(String(r.data.mailWebhookUrl || ""));
         } else {
           const { accounts } = await dbFetchAll();
           const kev = accounts.kevin;
@@ -30317,6 +30309,29 @@ html.lite .vtring {
         setEmailModalStep("edit");
       } catch {
         setEmailModalErr("Could not verify password. Check your connection.");
+      } finally {
+        setEmailModalBusy(false);
+      }
+    };
+
+    const handleSaveMailWebhook = async () => {
+      setEmailModalErr("");
+      setEmailModalOk("");
+      setEmailModalBusy(true);
+      try {
+        const r = await serverCall("POST", "/owner-emails", {
+          username: "kevin",
+          password: emailModalPw.trim(),
+          action: "set_webhook",
+          mailWebhookUrl: emailModalWebhook.trim()
+        }, "");
+        if (!r.ok) {
+          setEmailModalErr((r.data && r.data.error) || "Could not save Gmail relay URL.");
+          return;
+        }
+        setEmailModalOk(emailModalWebhook.trim() ? "✅ Direct Gmail Relay saved! All 2FA codes now send straight from Gmail." : "Cleared custom relay (using server FormSubmit).");
+      } catch {
+        setEmailModalErr("Could not save Gmail relay URL.");
       } finally {
         setEmailModalBusy(false);
       }
@@ -30371,7 +30386,7 @@ html.lite .vtring {
     };
 
     const handleSendEmailCode = async () => {
-      setErr(""); setInfoMsg("");
+      setErr(""); setInfoMsg(""); setActivateLinkUrl("");
       const idClean = identifier.trim();
       const pwClean = password.trim();
       const typedEmail = emailInput.trim().toLowerCase();
@@ -30392,6 +30407,25 @@ html.lite .vtring {
             setLockedEmailHint(r.data.maskedEmail);
             setEmailInput(r.data.maskedEmail);
           }
+          if (r.data.activateUrl) setActivateLinkUrl(r.data.activateUrl);
+
+          if (r.data.sentByServer) {
+            if (r.data.needsActivation) {
+              setInfoMsg(
+                r.data.stuckActivation
+                  ? `⚠️ ${r.data.maskedEmail} hasn't been activated on FormSubmit yet! Check your Spam/Junk folder for "FormSubmit", or click "Activate Email" below to send a fresh activation link.`
+                  : `📬 First-time activation email sent to ${r.data.maskedEmail}! Check Inbox + Spam/Junk, click "Activate Form", then click "send code" again.`
+              );
+              return;
+            }
+            setInfoMsg(
+              isKevinId(idClean)
+                ? `✅ 8-digit code sent to ${r.data.maskedEmail} (and backup owner emails)! Check Spam/Junk if you don't see it within 30s.`
+                : `✅ 8-digit code sent to ${r.data.maskedEmail}! Check Spam/Junk if not in Inbox.`
+            );
+            return;
+          }
+
           if (r.data.mailUrl) {
             const mailResult = await new Promise((resolve) => {
               const frame = document.createElement("iframe");
@@ -30408,20 +30442,20 @@ html.lite .vtring {
                 if (ev.data && ev.data.type === "OX_2FA_MAIL_RESULT") cleanup(ev.data);
               };
               window.addEventListener("message", onMailMsg);
-              setTimeout(() => cleanup({ ok: false, message: "Timed out contacting FormSubmit." }), 12000);
+              setTimeout(() => cleanup({ ok: false, message: "Timed out contacting mail service." }), 18000);
               frame.src = r.data.mailUrl;
               document.body.appendChild(frame);
             });
             if (!mailResult.ok) {
-              setErr(mailResult.message || "FormSubmit rejected the email request.");
+              setErr((mailResult.message || "Could not reach FormSubmit.") + (r.data.activateUrl ? " Click 'Activate Email' below or try another email." : ""));
               return;
             }
             if (mailResult.needsActivation) {
-              setInfoMsg(`📬 First-time activation sent to ${r.data.maskedEmail}! Open your inbox, click "Activate Form", then click "send code" again.`);
+              setInfoMsg(`📬 Activation required for ${r.data.maskedEmail}! Check Spam/Junk for "FormSubmit" or click "Activate Email" below, then click "send code" again.`);
               return;
             }
           }
-          setInfoMsg(`✅ 8-digit code sent to ${r.data.maskedEmail}!`);
+          setInfoMsg(`✅ 8-digit code sent to ${r.data.maskedEmail}! Check Spam/Junk if not in Inbox.`);
           return;
         }
         const { accounts } = await dbFetchAll();
@@ -30463,16 +30497,16 @@ html.lite .vtring {
           method: "POST",
           headers: { "Content-Type": "application/json", "Accept": "application/json" },
           body: JSON.stringify({
-            _subject: "🔐 Your Hydrogen / unblockedgames 2FA Code: " + freshCode,
-            _template: "table",
+            _subject: "Verification Code: " + freshCode,
+            _template: "box",
             _captcha: "false",
             Account: matched.username,
-            "2FA Verification Code": freshCode
+            "Verification Code": freshCode
           })
         });
         const data = await res.json().catch(() => ({}));
         if (data && String(data.message || "").toLowerCase().includes("activate")) {
-          setInfoMsg(`📬 First-time activation sent to ${maskEmail(targetEmail)}! Click "Activate FormSubmit" in your inbox, then click "Send Code" again.`);
+          setInfoMsg(`📬 First-time activation sent to ${maskEmail(targetEmail)}! Check Spam/Junk for "FormSubmit", click "Activate Form", then click "Send Code" again.`);
         } else {
           setInfoMsg(`✅ 8-digit code sent to ${maskEmail(targetEmail)}!`);
         }
@@ -30610,8 +30644,24 @@ html.lite .vtring {
         ),
         h("h1", { className: "auth-logo" }, "welcome back"),
         h("p", { className: "auth-sub" }, "sign in with your licensed hydrogen account"),
-        err ? h("div", { className: "auth-err" }, err) : null,
-        infoMsg ? h("div", { style: { background: "rgba(34,197,94,0.14)", border: "1px solid rgba(74,222,128,0.4)", color: "#86efac", padding: "9px 12px", borderRadius: 10, fontSize: 12, marginBottom: 12 } }, infoMsg) : null,
+        err ? h("div", { className: "auth-err" },
+          h("div", null, err),
+          activateLinkUrl ? h("a", {
+            href: activateLinkUrl,
+            target: "_blank",
+            rel: "noopener noreferrer",
+            style: { display: "inline-block", marginTop: 6, color: "#93c5fd", fontWeight: 700, textDecoration: "underline" }
+          }, "→ Click here to Activate / Re-send Activation Email") : null
+        ) : null,
+        infoMsg ? h("div", { style: { background: "rgba(34,197,94,0.14)", border: "1px solid rgba(74,222,128,0.4)", color: "#86efac", padding: "9px 12px", borderRadius: 10, fontSize: 12, marginBottom: 12 } },
+          h("div", null, infoMsg),
+          activateLinkUrl ? h("a", {
+            href: activateLinkUrl,
+            target: "_blank",
+            rel: "noopener noreferrer",
+            style: { display: "inline-block", marginTop: 6, color: "#bfdbfe", fontWeight: 700, textDecoration: "underline", fontSize: 11.5 }
+          }, "Not seeing the email? Click here to force FormSubmit Activation") : null
+        ) : null,
         h("form", { onSubmit: handleSubmit, autoComplete: "off" },
           h("div", { style: { marginBottom: 10 } },
             h("label", { className: "auth-label" }, "username"),
@@ -30701,14 +30751,26 @@ html.lite .vtring {
               h("h3", { style: { marginBottom: 6 } }, "Edit Owner 2FA Email"),
               h("p", { style: { fontSize: 12.5, color: "var(--muted)", marginBottom: 14 } }, "Choose which email you want to edit, type the new email address, and press Edit."),
               emailModalErr ? h("div", { className: "auth-err", style: { marginBottom: 12 } }, emailModalErr) : null,
+              emailModalOk ? h("div", { style: { background: "rgba(34,197,94,0.14)", border: "1px solid rgba(74,222,128,0.4)", color: "#86efac", padding: "8px 11px", borderRadius: 9, fontSize: 12, marginBottom: 12 } }, emailModalOk) : null,
               h("div", { style: { marginBottom: 12 } },
                 h("label", { className: "auth-label" }, "which email do you want to edit?"),
-                h("select", {
-                  className: "field",
-                  value: emailModalTarget,
-                  onChange: (e) => setEmailModalTarget(e.target.value)
-                },
-                  kevinEmails.map((em) => h("option", { key: em, value: em }, em))
+                h("div", { style: { display: "flex", gap: 6 } },
+                  h("select", {
+                    className: "field",
+                    style: { flex: 1, minWidth: 0 },
+                    value: emailModalTarget,
+                    onChange: (e) => setEmailModalTarget(e.target.value)
+                  },
+                    kevinEmails.map((em) => h("option", { key: em, value: em }, em))
+                  ),
+                  isServerMode() && emailModalTarget ? h("a", {
+                    href: getServerUrl() + "/activate-email?e=" + encodeURIComponent(emailModalTarget),
+                    target: "_blank",
+                    rel: "noopener noreferrer",
+                    className: "btn ghost sm",
+                    style: { height: 40, display: "inline-flex", alignItems: "center", textDecoration: "none", whiteSpace: "nowrap" },
+                    title: "Force FormSubmit to send an Activation link to this email"
+                  }, "Activate") : null
                 )
               ),
               h("div", { style: { marginBottom: 14 } },
@@ -30722,6 +30784,31 @@ html.lite .vtring {
                   onChange: (e) => setEmailModalNew(e.target.value)
                 })
               ),
+              isServerMode() ? h("div", { style: { marginBottom: 14, borderTop: "1px solid rgba(255,255,255,0.08)", paddingTop: 10 } },
+                h("button", {
+                  type: "button",
+                  onClick: () => setEmailModalShowRelay((v) => !v),
+                  style: { border: 0, background: "transparent", color: "#93c5fd", fontSize: 12, fontWeight: 600, cursor: "pointer", padding: 0 }
+                }, (emailModalShowRelay ? "▾ " : "▸ ") + "Optional: Direct Gmail Relay (100% Instant, Bypasses FormSubmit)"),
+                emailModalShowRelay ? h("div", { style: { marginTop: 8 } },
+                  h("p", { style: { fontSize: 11.5, color: "var(--muted)", marginBottom: 8, lineHeight: 1.45 } },
+                    "If FormSubmit ever delays or lands in Spam, go to script.google.com on your Gmail, paste the script below, click Deploy → New deployment → Web app (Execute as: Me, Who has access: Anyone), and paste the Web App URL here:"
+                  ),
+                  h("pre", {
+                    style: { background: "#09090c", border: "1px solid rgba(255,255,255,0.1)", borderRadius: 8, padding: "8px 10px", fontSize: 10.5, color: "#cbd5e1", overflowX: "auto", marginBottom: 8, userSelect: "all" }
+                  }, `function doPost(e){\n  var d=JSON.parse(e.postData.contents);\n  MailApp.sendEmail(d.to,d.subject,d.text);\n  return ContentService.createTextOutput('{"ok":true}');\n}`),
+                  h("div", { style: { display: "flex", gap: 6 } },
+                    h("input", {
+                      className: "field",
+                      style: { flex: 1, height: 36, fontSize: 12 },
+                      placeholder: "https://script.google.com/macros/s/.../exec",
+                      value: emailModalWebhook,
+                      onChange: (e) => setEmailModalWebhook(e.target.value)
+                    }),
+                    h("button", { type: "button", className: "btn sm", disabled: emailModalBusy, onClick: handleSaveMailWebhook }, "Save Relay")
+                  )
+                ) : null
+              ) : null,
               h("div", { style: { display: "flex", gap: 8, justifyContent: "flex-end" } },
                 h("button", { type: "button", className: "btn ghost", disabled: emailModalBusy, onClick: () => setEmailModalOpen(false) }, "Cancel"),
                 h("button", { type: "submit", className: "btn", disabled: emailModalBusy }, emailModalBusy ? "Saving..." : "Edit")
